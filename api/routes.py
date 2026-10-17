@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from api.security import build_api_key_verifier
 from config.settings import SettingsManager
 from core.dispatcher import LikeDispatcher
+from core.notifier import Notifier, notifier
 from core.refresh_service import RefreshCoordinator
 from core.token_store import TokenStore
 
@@ -21,9 +22,11 @@ def create_router(
     store: TokenStore,
     coordinator: RefreshCoordinator,
     dispatcher: LikeDispatcher,
+    notifier_inst: Optional[Notifier] = None,
 ) -> APIRouter:
     router = APIRouter()
     verify_api_key = build_api_key_verifier(settings_mgr)
+    notif = notifier_inst or notifier
 
     @router.get("/")
     async def root():
@@ -137,6 +140,14 @@ def create_router(
             "metrics": store.get_stats(),
             "refresh": coordinator.get_status(),
             "last_dispatch": dispatcher.last_dispatch_stats,
+            "notifier": notif.get_status(),
+        }
+
+    @router.get("/api/v1/tokens/failures")
+    async def get_tokens_failures(_auth: str = Depends(verify_api_key)):
+        return {
+            "status": "success",
+            **store.get_failed_accounts(),
         }
 
     @router.get("/api/v1/cron/refresh")

@@ -58,6 +58,7 @@ def create_app(
             store=tok_store,
             coordinator=ref_coord,
             dispatcher=disp,
+            notifier_inst=notif,
         )
     )
     return application

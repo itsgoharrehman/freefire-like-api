@@ -101,7 +101,8 @@ python refresh_tokens.py --force --include-quarantined
 | `/health` | `GET` | Public | Health check and active token count |
 | `/api/v1/like` | `GET` | Required | Dispatches likes (`uid`, `region`, optional `count`) |
 | `/api/v1/profile` | `GET` | Required | Queries player profile with rotating token failover |
-| `/api/v1/tokens/status` | `GET` | Required | Pool health, per-cluster counts, refresh & last dispatch telemetry |
+| `/api/v1/tokens/status` | `GET` | Required | Pool health, per-cluster counts, refresh, notifier & last dispatch telemetry |
+| `/api/v1/tokens/failures` | `GET` | Required | Non-active/quarantined account audit list (UID, status, fail count, reason) |
 | `/api/v1/cron/refresh` | `GET` | Required | Triggers token refresh (`mode=background\|sync`, `budget`, `force`, `include_quarantined`) |
 | `/api/v1/cron/refresh/status` | `GET` | Required | Current/last refresh job progress and error breakdown |
 | `/api/v1/cron/ping` | `GET` | Required | Authenticated health and expiry summary |
