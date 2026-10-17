@@ -1,86 +1,113 @@
 # Free Fire Like API
 
-High-concurrency asynchronous API service for player profile inspection and interaction automation with in-memory token rotation pool and connection pooling.
+Asynchronous FastAPI service for Free Fire player profile queries and high-throughput like dispatch, engineered with modular single-file OB configuration, adaptive AIMD rate control, keep-alive connection pooling, and dual-mode `cron-job.org` token refresh.
 
 ---
-
-## Overview
-
-A standalone REST API service built with FastAPI and AsyncIO. Designed for large-scale player profile inspection and interaction automation, managing concurrent sender accounts through an in-memory token rotation pool, micro-batched Protobuf serializations, and staggered HTTP connection pooling.
-
-The service incorporates automated token health auditing, token quarantine on authentication failure, and an optional broadcast notifier.
 
 ## Architecture
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    participant Client as API Client / Caller
-    participant Gateway as FastAPI Router (app.py)
-    participant Auth as Security Layer (API Key)
-    participant Pool as Token Manager (core/tokens.py)
-    participant Dispatcher as Async Dispatcher (core/dispatcher.py)
-    participant GameAPI as Remote Game Endpoints (Protobuf)
-    participant Notifier as Notifier (core/notifier.py)
+flowchart TD
+    Cron["cron-job.org / Operator"] --> Routes["FastAPI Router (api/routes.py)"]
+    Client["API Client"] --> Routes
+    Routes --> Auth["Constant-Time Auth (api/security.py)"]
+    Auth --> Coord["Single-Flight RefreshCoordinator"]
+    Auth --> Disp["Keep-Alive LikeDispatcher"]
 
-    Client->>Gateway: GET /api/v1/like?uid=<TARGET_UID>&key=<API_KEY>
-    Gateway->>Auth: Validate Constant-Time API Key
-    Auth-->>Gateway: Authorized
-    Gateway->>Pool: Acquire Active Tokens
-    Pool-->>Gateway: Return Active Tokens
-    Gateway->>Dispatcher: Spawn Asynchronous Parallel Tasks
-    par Micro-Batched Requests
-        Dispatcher->>GameAPI: Binary Protobuf Payload (Chunk 1)
-        Dispatcher->>GameAPI: Binary Protobuf Payload (Chunk 2)
-        Dispatcher->>GameAPI: Binary Protobuf Payload (Chunk N)
-    end
-    GameAPI-->>Dispatcher: Delivery Acks
-    Dispatcher->>Notifier: Optional Broadcast Event
-    Dispatcher-->>Gateway: Aggregate Delivery Summary
-    Gateway-->>Client: JSON Response
+    OB["config/ob_profile.json + .env"] --> Settings["SettingsManager (config/settings.py)"]
+    Settings --> Crypto["core/crypto.py"]
+    Settings --> Proto["core/protocol.py + core/wire_proto.py"]
+    Settings --> Coord
+    Settings --> Disp
+
+    Coord --> Rate["AIMD + TokenBucket (core/rate_control.py)"]
+    Coord --> GAuth["GarenaAuthClient (core/auth_client.py)"]
+    Coord --> Store["TokenStore (core/token_store.py)"]
+    Disp --> Rate
+    Disp --> Store
+    Disp --> Notif["Non-Blocking Notifier (core/notifier.py)"]
+    Coord --> Notif
 ```
+
+### Cluster Routing
+
+| Cluster | Regions | Notes |
+| :--- | :--- | :--- |
+| `GLOBAL_BP` | `BD`, `PK`, `SG`, `ME`, `ID`, `VN`, `TH`, `TW`, `EU`, `RU`, `GLOBAL` | Shared backend cluster — any `BD`/`PK`/`SG`/etc. account can like any target in this cluster |
+| `IND` | `IND`, `INDIA` | Isolated cluster — requires `IND` sender accounts |
+| `AMERICAS` | `BR`, `US`, `NA`, `SAC` | Isolated cluster — requires `BR`/`US`/`NA`/`SAC` sender accounts |
+
+---
 
 ## Setup & Running
 
-### 1. Requirements
-- Python 3.10+
-- Dependencies listed in `requirements.txt`
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Copy `.env.example` to `.env` and set `API_KEY` (and optional Telegram credentials).
+3. Place sender accounts in `data/accounts.json` (or configure comma-separated files in `ACCOUNTS_FILES`).
+4. Start the server:
+   ```bash
+   python app.py
+   ```
+   Or via uvicorn directly:
+   ```bash
+   uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1
+   ```
 
+---
+
+## OB Update Runbook (Single-File Maintenance)
+
+After every Free Fire OB update, **do not modify core Python modules**. Update only [config/ob_profile.json](config/ob_profile.json):
+
+1. Update `ob_version`, `app_version`, `client_version_code`, and header versions (`unity_version`, `like_unity_version`, `msdk_version`, `ga_sv`).
+2. Update `clusters.*.login_url`, `clusters.*.gateway_url`, or `endpoints.*` if Garena rotated hostnames.
+3. Update `crypto.aes_key_utf8`, `crypto.aes_iv_utf8`, or `fingerprint.*` if keys/signatures changed.
+4. Hot-reload without restarting:
+   ```bash
+   curl -X POST "http://localhost:8000/api/v1/admin/reload" -H "X-API-Key: $API_KEY"
+   ```
+   Every OB field can also be overridden via environment variables (see `.env.example`).
+
+---
+
+## Configuring `cron-job.org` (Zero 30s Timeouts)
+
+Two refresh modes are supported on `GET /api/v1/cron/refresh`:
+
+- **Background mode (default — recommended for always-on hosts)**:
+  - URL: `GET /api/v1/cron/refresh?key=<API_KEY>` (schedule every 4–6 hours).
+  - Returns HTTP **`202 Accepted` in `<50ms`**, runs single-flight AIMD-paced refresh with 429 retries and recovery pass in the background, saves atomically to disk, and sends a Telegram summary on completion.
+  - Check live progress or last error breakdown at `GET /api/v1/cron/refresh/status?key=<API_KEY>`.
+- **Synchronous incremental mode (`<25s` hard budget)**:
+  - URL: `GET /api/v1/cron/refresh?mode=sync&budget=24&key=<API_KEY>` (schedule every 30–60 minutes).
+  - Prioritizes missing, expired, and soon-expiring tokens (skipping fresh tokens with >2h TTL), stops cleanly before 24s, persists progress atomically, and returns HTTP `200 OK` with `remaining_due`.
+
+Standalone CLI refresh:
 ```bash
-pip install -r requirements.txt
+python refresh_tokens.py
+python refresh_tokens.py --force --include-quarantined
 ```
 
-### 2. Configure Environment
-
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-
-Configure your parameters:
-```env
-API_KEY=your_secure_api_key_here
-HOST=0.0.0.0
-PORT=8000
-```
-
-### 3. Run Server
-
-```bash
-uvicorn app:app --host 0.0.0.0 --port 8000
-```
+---
 
 ## API Endpoints Reference
 
-| Endpoint | Method | Authentication | Description |
+| Endpoint | Method | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `/api/v1/like` | `GET` | `X-API-Key` or `?key=` | Dispatches parallel likes to the specified target UID. |
-| `/api/v1/profile` | `GET` | `X-API-Key` or `?key=` | Inspects player profile details and level. |
-| `/api/v1/tokens/status` | `GET` | `X-API-Key` or `?key=` | Returns token pool metrics. |
-| `/api/v1/cron/refresh` | `GET` | `X-API-Key` or `?key=` | Triggers account token refresh. |
-| `/api/v1/cron/ping` | `GET` | `X-API-Key` or `?key=` | Health ping endpoint. |
-| `/health` | `GET` | Public | System health probe. |
+| `/` | `GET` | Public | Service status and active `ob_version` |
+| `/health` | `GET` | Public | Health check and active token count |
+| `/api/v1/like` | `GET` | Required | Dispatches likes (`uid`, `region`, optional `count`) |
+| `/api/v1/profile` | `GET` | Required | Queries player profile with rotating token failover |
+| `/api/v1/tokens/status` | `GET` | Required | Pool health, per-cluster counts, refresh & last dispatch telemetry |
+| `/api/v1/cron/refresh` | `GET` | Required | Triggers token refresh (`mode=background\|sync`, `budget`, `force`, `include_quarantined`) |
+| `/api/v1/cron/refresh/status` | `GET` | Required | Current/last refresh job progress and error breakdown |
+| `/api/v1/cron/ping` | `GET` | Required | Authenticated health and expiry summary |
+| `/api/v1/admin/reload` | `POST` | Required | Hot-reloads `config/ob_profile.json`, `.env`, and accounts |
+| `/like`, `/refresh` | `GET` | Required | Authenticated legacy aliases (`X-API-Key`, `?key=`, or `?api_key=`) |
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+MIT License — see [LICENSE](LICENSE).

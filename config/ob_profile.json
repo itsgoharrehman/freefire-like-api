@@ -1,0 +1,55 @@
+{
+  "ob_version": "OB55",
+  "app_version": "1.132.13",
+  "client_version_code": "2019121229",
+  "unity_version": "2018.4.12f1",
+  "like_unity_version": "2018.4.11f1",
+  "msdk_version": "4.0.44",
+  "msdk_build": "2019118525",
+  "ga_version": "v1 1",
+  "ga_sv": "1789535859",
+  "crypto": {
+    "aes_key_utf8": "Yg&tc%DEuh6%Zc^8",
+    "aes_iv_utf8": "6oyZDr22E3ychjM%",
+    "gop_client_id": 100067,
+    "gop_client_secret_hex": "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
+  },
+  "endpoints": {
+    "gop_base_url": "https://ffmconnect.live.gop.garenanow.com",
+    "gop_grant_path": "/api/v2/oauth/guest/token:grant",
+    "major_login_path": "/MajorLogin",
+    "like_profile_path": "/LikeProfile",
+    "player_profile_path": "/GetPlayerPersonalShow"
+  },
+  "clusters": {
+    "GLOBAL_BP": {
+      "login_url": "https://loginbp.ppmainecoonghj.com",
+      "gateway_url": "https://clientbp.ppmainecoonghj.com",
+      "regions": ["BD", "PK", "SG", "ME", "ID", "VN", "TH", "TW", "EU", "EUROPE", "RU", "GLOBAL"]
+    },
+    "IND": {
+      "login_url": "https://loginbp.ppmainecoonghj.com",
+      "gateway_url": "https://client.ind.freefiremobile.com",
+      "regions": ["IND", "INDIA"]
+    },
+    "AMERICAS": {
+      "login_url": "https://loginbp.ppmainecoonghj.com",
+      "gateway_url": "https://client.us.freefiremobile.com",
+      "regions": ["BR", "US", "NA", "SAC"]
+    }
+  },
+  "headers": {
+    "like_user_agent": "Dalvik/2.1.0 (Linux; U; Android 9; ASUS_Z01QD Build/PI)",
+    "login_user_agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"
+  },
+  "fingerprint": {
+    "signature_md5": "7428b253defc164018c604a1ebbfebdf",
+    "hot_update_urls": "https://dl.gmc.freefiremobile.com/live/ABHotUpdates/|https://core-gmc.freefiremobile.com/live/ABHotUpdates/|211c933168f55902c7dfbfd8c4e2957d",
+    "client_hash": "1.3fb8adbf45f44ce9",
+    "login_token_blob": "KqsHTyb7yHjsAiyNWUUZa0DSOD6U0AhDQ76smAo1WeHHHpSmJ8KMRyRrxb2ttgJqO9YOqO/K6AORAvDMAX/qBS8+JahIkrM7kHfzlfULbgRAoZ9r",
+    "field_102_hex": "445d431505540e5533",
+    "default_region": "BD",
+    "default_city": "Dhaka",
+    "default_asn": "14466"
+  }
+}
