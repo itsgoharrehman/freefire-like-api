@@ -108,3 +108,27 @@ def test_gop_signature_is_deterministic_sha256_hex():
     sig2 = sign_gop_payload(b'{"uid":1}')
     assert sig1 == sig2
     assert len(sig1) == 64
+
+
+def test_ob56_profile_fields_and_dynamic_login_headers():
+    from config.settings import settings
+
+    prof = settings.ob
+    assert prof.ob_version == "OB56"
+    assert prof.app_version == "1.135.4"
+    assert prof.aes_key == b"4>!?DMF*4U+:T$.4"
+    assert prof.aes_iv == b"tru1*eN!tIC.b}j~"
+
+    hdrs = prof.login_headers()
+    assert hdrs["ReleaseVersion"] == "OB56"
+    assert hdrs["X-GA-SV"].isdigit()
+    assert abs(int(hdrs["X-GA-SV"]) - int(time.time())) <= 5
+    assert hdrs["Accept"] == "*/*"
+    assert hdrs["Accept-Encoding"] == "deflate, gzip"
+    assert hdrs["Authorization"] == "Bearer"
+
+    fields = build_majorlogin_fields("100001", "oid-1", "tok-1", region="BD", profile=prof, platform=7)
+    assert fields[70] == 7
+    assert fields[93] == prof.release_channel
+    assert fields[95] == prof.engine_init_flag
+    assert (108 in fields) == bool(prof.field_108_bytes)

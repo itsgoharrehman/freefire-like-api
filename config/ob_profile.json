@@ -1,16 +1,16 @@
 {
-  "ob_version": "OB55",
-  "app_version": "1.132.13",
-  "client_version_code": "2019121229",
+  "ob_version": "OB56",
+  "app_version": "1.135.4",
+  "client_version_code": "2019121503",
   "unity_version": "2018.4.12f1",
   "like_unity_version": "2018.4.11f1",
   "msdk_version": "4.0.44",
   "msdk_build": "2019118525",
   "ga_version": "v1 1",
-  "ga_sv": "1789535859",
+  "ga_sv": "auto",
   "crypto": {
-    "aes_key_utf8": "Yg&tc%DEuh6%Zc^8",
-    "aes_iv_utf8": "6oyZDr22E3ychjM%",
+    "aes_key_utf8": "4>!?DMF*4U+:T$.4",
+    "aes_iv_utf8": "tru1*eN!tIC.b}j~",
     "gop_client_id": 100067,
     "gop_client_secret_hex": "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
   },
@@ -42,12 +42,21 @@
     "like_user_agent": "Dalvik/2.1.0 (Linux; U; Android 9; ASUS_Z01QD Build/PI)",
     "login_user_agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"
   },
+  "extra_login_headers": {
+    "Accept": "*/*",
+    "Accept-Encoding": "deflate, gzip",
+    "Authorization": "Bearer"
+  },
+  "extra_like_headers": {},
   "fingerprint": {
-    "signature_md5": "7428b253defc164018c604a1ebbfebdf",
-    "hot_update_urls": "https://dl.gmc.freefiremobile.com/live/ABHotUpdates/|https://core-gmc.freefiremobile.com/live/ABHotUpdates/|211c933168f55902c7dfbfd8c4e2957d",
-    "client_hash": "1.3fb8adbf45f44ce9",
-    "login_token_blob": "KqsHTyb7yHjsAiyNWUUZa0DSOD6U0AhDQ76smAo1WeHHHpSmJ8KMRyRrxb2ttgJqO9YOqO/K6AORAvDMAX/qBS8+JahIkrM7kHfzlfULbgRAoZ9r",
-    "field_102_hex": "445d431505540e5533",
+    "signature_md5": "1ac4b80ecf0478a44203bf8fac6120f5",
+    "hot_update_urls": "https://dl.cdn.freefiremobile.com/live/ABHotUpdates/|https://dl-core.cdn.freefiremobile.com/live/ABHotUpdates/|6a424c8e961f5b2ca2bb70259b5a2685",
+    "client_hash": "1.4ef81b4991eb0446",
+    "login_token_blob": "KqsHTwiTohVhL9t8dpkxEb+jnDYS4XLx3F617IpTZGMdiHOry35g2vDq4qeKEYV2tvoXWzkaKK46MPd0Zxrs7OgDN9vPvi4c64TQffvaCBIFBMOH",
+    "field_102_hex": "4001164e020d0b5364",
+    "release_channel": "3rd_party",
+    "engine_init_flag": "2000000",
+    "field_108_hex": "",
     "default_region": "BD",
     "default_city": "Dhaka",
     "default_asn": "14466"

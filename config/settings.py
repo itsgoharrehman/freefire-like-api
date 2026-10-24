@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 from dotenv import load_dotenv
@@ -91,6 +92,11 @@ class OBProfile:
     default_asn: str
     clusters: Dict[str, ClusterConfig]
     region_to_cluster: Dict[str, str] = field(default_factory=dict)
+    release_channel: str = "android"
+    engine_init_flag: str = "111207"
+    field_108_bytes: bytes = b""
+    extra_login_headers: Dict[str, str] = field(default_factory=dict)
+    extra_like_headers: Dict[str, str] = field(default_factory=dict)
 
     @property
     def gop_client_secret_bytes(self) -> bytes:
@@ -111,7 +117,7 @@ class OBProfile:
         return self.resolve_cluster(region).name
 
     def like_headers(self) -> Dict[str, str]:
-        return {
+        hdrs = {
             "User-Agent": self.like_user_agent,
             "Connection": "Keep-Alive",
             "Accept-Encoding": "gzip",
@@ -120,18 +126,29 @@ class OBProfile:
             "X-GA": self.ga_version,
             "ReleaseVersion": self.ob_version,
         }
+        if self.extra_like_headers:
+            hdrs.update(self.extra_like_headers)
+        return hdrs
 
     def login_headers(self) -> Dict[str, str]:
-        return {
+        ga_sv_val = (
+            str(int(time.time()))
+            if self.ga_sv.strip().lower() in ("", "auto", "now")
+            else self.ga_sv
+        )
+        hdrs = {
             "User-Agent": self.login_user_agent,
             "Connection": "Keep-Alive",
             "Accept-Encoding": "gzip",
             "Content-Type": "application/x-www-form-urlencoded",
             "X-Unity-Version": self.unity_version,
-            "X-GA-SV": self.ga_sv,
+            "X-GA-SV": ga_sv_val,
             "X-GA": self.ga_version,
             "ReleaseVersion": self.ob_version,
         }
+        if self.extra_login_headers:
+            hdrs.update(self.extra_login_headers)
+        return hdrs
 
     def gop_headers(self, signature: str) -> Dict[str, str]:
         return {
@@ -268,6 +285,13 @@ def load_ob_profile(profile_path: str) -> OBProfile:
         default_asn=str(fp.get("default_asn", "14466")),
         clusters=clusters,
         region_to_cluster=region_to_cluster,
+        release_channel=_env_str("OB_RELEASE_CHANNEL", str(fp.get("release_channel", "android"))),
+        engine_init_flag=_env_str("OB_ENGINE_INIT_FLAG", str(fp.get("engine_init_flag", "111207"))),
+        field_108_bytes=bytes.fromhex(str(fp.get("field_108_hex", "")).strip())
+        if str(fp.get("field_108_hex", "")).strip()
+        else b"",
+        extra_login_headers={str(k): str(v) for k, v in (raw.get("extra_login_headers") or {}).items()},
+        extra_like_headers={str(k): str(v) for k, v in (raw.get("extra_like_headers") or {}).items()},
     )
 
 
