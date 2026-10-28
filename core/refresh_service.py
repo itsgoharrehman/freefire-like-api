@@ -239,7 +239,7 @@ class RefreshCoordinator:
         worker_count: int,
         max_retries: int,
         deadline: Optional[float],
-    ) -> Tuple[List[Tuple[Dict[str, Any], AuthResult]], List[Dict[str, Any]], int]:
+    ) -> Tuple[List[Tuple[Dict[str, Any], AuthResult]], List[Dict[str, Any]], int, str]:
         queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
         for acc in accounts:
             queue.put_nowait(acc)
@@ -247,11 +247,15 @@ class RefreshCoordinator:
         completed: List[Tuple[Dict[str, Any], AuthResult]] = []
         aborted: List[Dict[str, Any]] = []
         total_rate_limits = 0
+        success_count = 0
+        systemic_fail_streak = 0
+        abort_reason = ""
+        breaker_threshold = 10
 
         async def _worker() -> None:
-            nonlocal total_rate_limits
+            nonlocal total_rate_limits, success_count, systemic_fail_streak, abort_reason
             while True:
-                if deadline is not None and time.monotonic() >= deadline:
+                if abort_reason or (deadline is not None and time.monotonic() >= deadline):
                     return
                 try:
                     acc = queue.get_nowait()
@@ -270,8 +274,22 @@ class RefreshCoordinator:
                     total_rate_limits += rl_hits
                     if res is None:
                         aborted.append(acc)
-                    else:
-                        completed.append((acc, res))
+                        continue
+
+                    completed.append((acc, res))
+                    if res.outcome == AuthOutcome.SUCCESS:
+                        success_count += 1
+                        systemic_fail_streak = 0
+                    elif res.outcome == AuthOutcome.PROTOCOL_ERROR or (
+                        res.http_status == 503 and "no server is available" in res.error_detail.lower()
+                    ):
+                        if success_count == 0:
+                            systemic_fail_streak += 1
+                            if systemic_fail_streak >= breaker_threshold and not abort_reason:
+                                abort_reason = f"systemic_upstream_failure: {res.outcome.value} ({res.error_detail})"
+                                logger.warning("Refresh circuit breaker tripped: %s", abort_reason)
+                        else:
+                            systemic_fail_streak = 0
                 finally:
                     queue.task_done()
 
@@ -285,7 +303,7 @@ class RefreshCoordinator:
             except asyncio.QueueEmpty:
                 break
 
-        return completed, untouched, total_rate_limits
+        return completed, untouched, total_rate_limits, abort_reason
 
     async def _execute_job(
         self,
@@ -322,6 +340,7 @@ class RefreshCoordinator:
             refreshed_cnt = 0
             rate_limited_hits = 0
             remaining_due = 0
+            abort_reason = ""
 
             if due_accounts:
                 client = GarenaAuthClient(ob)
@@ -350,7 +369,7 @@ class RefreshCoordinator:
                 )
 
                 async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-                    pass1_results, untouched, rl1 = await self._run_pass(
+                    pass1_results, untouched, rl1, abort_reason = await self._run_pass(
                         accounts=due_accounts,
                         client=client,
                         session=session,
@@ -373,7 +392,8 @@ class RefreshCoordinator:
 
                     # Pass 2: Cool-down recovery pass for any remaining transient/429 failures.
                     if (
-                        rt.refresh_recovery_pass
+                        not abort_reason
+                        and rt.refresh_recovery_pass
                         and retry_candidates
                         and (deadline is None or (deadline - time.monotonic()) > 1.5)
                     ):
@@ -385,7 +405,7 @@ class RefreshCoordinator:
                             max_concurrency=max(rt.refresh_min_concurrency, rt.refresh_initial_concurrency // 2),
                             initial_concurrency=rt.refresh_min_concurrency,
                         )
-                        pass2_results, _untouched2, rl2 = await self._run_pass(
+                        pass2_results, _untouched2, rl2, _abort2 = await self._run_pass(
                             accounts=retry_candidates,
                             client=client,
                             session=session,
@@ -428,6 +448,8 @@ class RefreshCoordinator:
                     "duration": duration,
                 }
             )
+            if abort_reason:
+                job["abort_reason"] = abort_reason
 
             logger.info(
                 "Refresh %s completed in %.2fs: total=%d due=%d refreshed=%d active=%d remaining=%d 429=%d errors=%s",
