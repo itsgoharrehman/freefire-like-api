@@ -352,3 +352,108 @@ async def test_notifier_html_escape_error_telemetry_and_failures_endpoint(tmp_pa
                 assert "password" not in body["failures"][0]
                 assert "token" not in body["failures"][0]
 
+
+@pytest.mark.asyncio
+async def test_dispatcher_400_daily_limit_cooldown_persists_and_reports_to_telegram(tmp_path, monkeypatch):
+    from core.notifier import format_like_delivery_report
+
+    rep_with_400 = format_like_delivery_report(
+        name="Hero",
+        uid=12345,
+        region="BD",
+        level=50,
+        before=100,
+        added=1,
+        after=101,
+        duration=1.5,
+        dispatched=2,
+        http_200=1,
+        http_400_daily_limit=1,
+        http_other=1,
+    )
+    assert "⛔ <b>Sender Limit (400):</b> 1" in rep_with_400
+    rep_clean = format_like_delivery_report(
+        name="Hero", uid=12345, region="BD", level=50, before=100, added=1, after=101, duration=1.5
+    )
+    assert "Sender Limit" not in rep_clean
+
+    tok_exhausted = make_jwt(9201, "BD", 20000)
+    tok_clean = make_jwt(9202, "BD", 20000)
+    likes_counter = {"target1": 500, "target2": 800}
+    dispatched_auths = []
+    telegram_payloads = []
+
+    async def handle_profile(request: web.Request) -> web.Response:
+        await request.read()
+        body = make_profile_body(uid=777111, nickname="TestPlayer", region="BD", level=60, likes=likes_counter["target1"])
+        return web.Response(status=200, body=body)
+
+    async def handle_like(request: web.Request) -> web.Response:
+        await request.read()
+        auth = request.headers.get("Authorization", "")
+        dispatched_auths.append(auth)
+        if auth == f"Bearer {tok_exhausted}":
+            return web.Response(status=400, text="BR_ACCOUNT_DAILY_LIKE_PROFILE_LIMIT\n")
+        likes_counter["target1"] += 1
+        return web.Response(status=200, body=b"")
+
+    async def handle_tg(request: web.Request) -> web.Response:
+        telegram_payloads.append(await request.json())
+        return web.json_response({"ok": True, "result": {"message_id": 1}})
+
+    mock_app = web.Application()
+    mock_app.router.add_post("/GetPlayerPersonalShow", handle_profile)
+    mock_app.router.add_post("/LikeProfile", handle_like)
+    mock_app.router.add_post("/botTOK92/sendMessage", handle_tg)
+
+    async with TestServer(mock_app) as server:
+        base = str(server.make_url("")).rstrip("/")
+        accounts = [
+            {"uid": "9201", "password": "p1", "region": "BD", "level": 35},
+            {"uid": "9202", "password": "p2", "region": "BD", "level": 22},
+        ]
+        tokens = [
+            {"uid": "9201", "token": tok_exhausted, "status": "ACTIVE"},
+            {"uid": "9202", "token": tok_clean, "status": "ACTIVE"},
+        ]
+        stack = build_isolated_stack(
+            tmp_path,
+            monkeypatch,
+            accounts=accounts,
+            tokens=tokens,
+            api_key="test-key",
+            global_gateway_url=base,
+            telegram_base_url=base,
+            telegram_token="TOK92",
+            telegram_chat_id="-100999",
+        )
+        app = stack["app"]
+        async with app.router.lifespan_context(app):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.get("/api/v1/like?uid=777111&region=BD&count=10", headers={"X-API-Key": "test-key"})
+                assert r1.status_code == 200
+                d1 = r1.json()
+                assert d1["likes_added"] == 1
+                assert d1["delivery_stats"]["http_400_daily_limit"] == 1
+                assert d1["delivery_stats"]["http_other"] == 1
+                assert d1["delivery_stats"]["other_reasons"] == {"400:BR_ACCOUNT_DAILY_LIKE_PROFILE_LIMIT": 1}
+
+                # Second target must skip cooled-down 9201 completely
+                dispatched_auths.clear()
+                r2 = await client.get("/api/v1/like?uid=777222&region=BD&count=10", headers={"X-API-Key": "test-key"})
+                assert r2.status_code == 200
+                assert dispatched_auths == [f"Bearer {tok_clean}"]
+
+                st = await client.get("/api/v1/tokens/status", headers={"X-API-Key": "test-key"})
+                assert st.status_code == 200
+                assert st.json()["metrics"]["daily_limited_tokens"] == 1
+
+            await asyncio.sleep(0.1)
+
+        assert any("Sender Limit (400)" in p["text"] for p in telegram_payloads)
+        persisted = json.loads(stack["tokens_file"].read_text(encoding="utf-8"))
+        by_uid = {t["uid"]: t for t in persisted["tokens"]}
+        assert by_uid["9201"]["daily_limit_hits"] == 1
+        assert by_uid["9201"]["daily_limited_until"] > int(time.time())
+
