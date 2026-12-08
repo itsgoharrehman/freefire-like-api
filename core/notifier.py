@@ -154,18 +154,24 @@ def format_like_delivery_report(
     safe_name = html.escape(str(name or ""))
     safe_region = html.escape(str(region or ""))
     lines = [
-        "<b>Like Delivery Complete</b>",
-        f"Name: {safe_name}",
-        f"UID: {uid}",
-        f"Region: {safe_region}",
-        f"Level: {level}",
-        f"Before: {before}",
-        f"Added: +{added}",
-        f"After: {after}",
-        f"Time: {duration:.1f}s",
+        "❤️ <b>Like Delivery Complete</b>",
+        "",
+        f"👤 <b>Name:</b> {safe_name}",
+        f"🆔 <b>UID:</b> <code>{uid}</code>",
+        f"🌍 <b>Region:</b> {safe_region}",
+        f"🎖 <b>Level:</b> {level}",
+        f"📈 <b>Before:</b> {before:,}",
+        f"🚀 <b>Added:</b> +{added:,}",
+        f"💎 <b>After:</b> {after:,}",
     ]
     if dispatched > 0:
-        lines.append(f"Dispatched: {dispatched} (200={http_200}, 429={http_429}, 401={quarantined_401})")
+        lines.append(f"📤 <b>Dispatched:</b> {dispatched:,}")
+        lines.append(f"✅ <b>Accepted:</b> {http_200:,}")
+    if http_429 > 0:
+        lines.append(f"⚠️ <b>Rate Limited (429):</b> {http_429:,}")
+    if quarantined_401 > 0:
+        lines.append(f"🔒 <b>Expired (401/403):</b> {quarantined_401:,}")
+    lines.append(f"⏱ <b>Time:</b> {duration:.1f}s")
     return "\n".join(lines)
 
 
@@ -182,20 +188,24 @@ def format_token_refresh_report(
     remaining_due: int = 0,
 ) -> str:
     lines = [
-        "<b>Token Refresh Complete</b>",
-        f"Total Accounts: {total}",
-        f"Active Pool: {active}",
-        f"Failed/Inactive: {failed}",
+        "⚡ <b>Token Refresh Complete</b>",
+        "",
+        f"📊 <b>Total:</b> {total:,}",
+        f"🟢 <b>Active:</b> {active:,}",
+        f"🔴 <b>Failed:</b> {failed:,}",
     ]
     if refreshed is not None:
-        lines.append(f"Refreshed Now: {refreshed} (Skipped Fresh: {skipped_fresh})")
-    if transient_failed or quarantined or rate_limited:
-        lines.append(
-            f"Transient: {transient_failed} | Quarantined: {quarantined} | 429 Hits: {rate_limited}"
-        )
+        lines.append(f"🔄 <b>Refreshed:</b> {refreshed:,}")
+        lines.append(f"⏭ <b>Skipped Fresh:</b> {skipped_fresh:,}")
+    if transient_failed > 0:
+        lines.append(f"🟡 <b>Transient Failed:</b> {transient_failed:,}")
+    if quarantined > 0:
+        lines.append(f"🚫 <b>Quarantined:</b> {quarantined:,}")
+    if rate_limited > 0:
+        lines.append(f"⚠️ <b>Rate Limited (429):</b> {rate_limited:,}")
     if remaining_due > 0:
-        lines.append(f"Remaining Due (Next Tick): {remaining_due}")
-    lines.append(f"Duration: {duration:.1f}s")
+        lines.append(f"⏳ <b>Remaining Due:</b> {remaining_due:,}")
+    lines.append(f"⏱ <b>Duration:</b> {duration:.1f}s")
     return "\n".join(lines)
 
 

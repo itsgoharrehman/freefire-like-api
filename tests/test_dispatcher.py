@@ -229,19 +229,82 @@ async def test_profile_query_failover_across_401_tokens(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_notifier_html_escape_error_telemetry_and_failures_endpoint(tmp_path, monkeypatch):
-    from core.notifier import format_like_delivery_report
+    from core.notifier import format_like_delivery_report, format_token_refresh_report
 
     msg = format_like_delivery_report(
         name="<PRO>&Player",
         uid=12345,
         region="BD",
         level=50,
-        before=100,
-        added=25,
-        after=125,
+        before=9602,
+        added=122,
+        after=9724,
         duration=1.2,
+        dispatched=1000,
+        http_200=903,
+        http_429=0,
+        quarantined_401=0,
     )
+    assert "❤️ <b>Like Delivery Complete</b>" in msg
     assert "&lt;PRO&gt;&amp;Player" in msg
+    assert "<code>12345</code>" in msg
+    assert "📈 <b>Before:</b> 9,602" in msg
+    assert "📤 <b>Dispatched:</b> 1,000" in msg
+    assert "✅ <b>Accepted:</b> 903" in msg
+    assert "Rate Limited" not in msg
+    assert "Expired" not in msg
+    assert "|" not in msg
+
+    msg_warn = format_like_delivery_report(
+        name="P2",
+        uid=99,
+        region="PK",
+        level=10,
+        before=10,
+        added=5,
+        after=15,
+        duration=0.5,
+        dispatched=10,
+        http_200=8,
+        http_429=1,
+        quarantined_401=1,
+    )
+    assert "⚠️ <b>Rate Limited (429):</b> 1" in msg_warn
+    assert "🔒 <b>Expired (401/403):</b> 1" in msg_warn
+
+    ref_clean = format_token_refresh_report(
+        total=1000,
+        active=1000,
+        failed=0,
+        duration=1.2,
+        refreshed=14,
+        skipped_fresh=986,
+    )
+    assert "⚡ <b>Token Refresh Complete</b>" in ref_clean
+    assert "📊 <b>Total:</b> 1,000" in ref_clean
+    assert "🔄 <b>Refreshed:</b> 14" in ref_clean
+    assert "⏭ <b>Skipped Fresh:</b> 986" in ref_clean
+    assert "Transient" not in ref_clean
+    assert "Quarantined" not in ref_clean
+    assert "|" not in ref_clean
+
+    ref_err = format_token_refresh_report(
+        total=1000,
+        active=980,
+        failed=20,
+        duration=14.2,
+        refreshed=100,
+        skipped_fresh=880,
+        transient_failed=15,
+        quarantined=5,
+        rate_limited=7,
+        remaining_due=12,
+    )
+    assert "🟡 <b>Transient Failed:</b> 15" in ref_err
+    assert "🚫 <b>Quarantined:</b> 5" in ref_err
+    assert "⚠️ <b>Rate Limited (429):</b> 7" in ref_err
+    assert "⏳ <b>Remaining Due:</b> 12" in ref_err
+    assert "|" not in ref_err
 
     async def handle_tg_401(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error_code": 401, "description": "Unauthorized"}, status=401)
