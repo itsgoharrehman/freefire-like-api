@@ -10,6 +10,7 @@ PROTECTED_GET_ROUTES = [
     "/api/v1/like?uid=123456&region=BD",
     "/api/v1/profile?uid=123456&region=BD",
     "/api/v1/tokens/status",
+    "/api/v1/tokens/failures",
     "/api/v1/cron/refresh",
     "/api/v1/cron/refresh/status",
     "/api/v1/cron/ping",

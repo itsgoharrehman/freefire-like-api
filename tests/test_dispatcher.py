@@ -225,3 +225,67 @@ async def test_profile_query_failover_across_401_tokens(tmp_path, monkeypatch):
         assert prof["nickname"] == "ValidPlayer"
         assert len(seen_tokens) == 2
         assert stack["store"].get_stats()["expired_tokens"] == 1
+
+
+@pytest.mark.asyncio
+async def test_notifier_html_escape_error_telemetry_and_failures_endpoint(tmp_path, monkeypatch):
+    from core.notifier import format_like_delivery_report
+
+    msg = format_like_delivery_report(
+        name="<PRO>&Player",
+        uid=12345,
+        region="BD",
+        level=50,
+        before=100,
+        added=25,
+        after=125,
+        duration=1.2,
+    )
+    assert "&lt;PRO&gt;&amp;Player" in msg
+
+    async def handle_tg_401(request: web.Request) -> web.Response:
+        return web.json_response({"ok": False, "error_code": 401, "description": "Unauthorized"}, status=401)
+
+    mock_app = web.Application()
+    mock_app.router.add_post("/botBADTOK/sendMessage", handle_tg_401)
+
+    async with TestServer(mock_app) as server:
+        base = str(server.make_url("")).rstrip("/")
+        accounts = [
+            {"uid": "9101", "password": "p1", "region": "BD", "level": 35},
+            {"uid": "9102", "password": "p2", "region": "BD", "level": 28},
+        ]
+        tokens = [
+            {"uid": "9101", "token": make_jwt(9101, "BD", 20000), "status": "ACTIVE"},
+            {"uid": "9102", "token": "", "status": "QUARANTINED", "fail_count": 2, "last_error": "INVALID_CREDENTIALS: bad pw"},
+        ]
+        stack = build_isolated_stack(
+            tmp_path,
+            monkeypatch,
+            accounts=accounts,
+            tokens=tokens,
+            api_key="audit-key",
+            telegram_base_url=base,
+            telegram_token="BADTOK",
+            telegram_chat_id="-1001234",
+        )
+        ok = await stack["notifier"].send_report("<b>Test</b>", retries=0)
+        assert ok is False
+        st = stack["notifier"].get_status()
+        assert st["enabled"] is True
+        assert st["last_delivery"]["http_status"] == 401
+        assert st["last_delivery"]["error"] == "Unauthorized"
+
+        app = stack["app"]
+        async with app.router.lifespan_context(app):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r = await client.get("/api/v1/tokens/failures", headers={"X-API-Key": "audit-key"})
+                assert r.status_code == 200
+                body = r.json()
+                assert body["total_failed"] == 1
+                assert body["failures"][0]["uid"] == "9102"
+                assert body["failures"][0]["status"] == "QUARANTINED"
+                assert "password" not in body["failures"][0]
+                assert "token" not in body["failures"][0]
+

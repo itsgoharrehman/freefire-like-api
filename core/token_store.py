@@ -444,6 +444,54 @@ class TokenStore:
             if e.get("cluster") == cluster_key and self._is_entry_active(e, now)
         )
 
+    def get_failed_accounts(self) -> Dict[str, Any]:
+        """Returns non-active accounts with error diagnostics (no tokens or passwords)."""
+        now = time.time()
+        failures: List[Dict[str, Any]] = []
+        by_status: Counter[str] = Counter()
+
+        for acc in self._accounts:
+            uid = acc["uid"]
+            entry = self._tokens_by_uid.get(uid)
+            if entry is None:
+                by_status["MISSING"] += 1
+                failures.append(
+                    {
+                        "uid": uid,
+                        "status": "MISSING",
+                        "region": acc["region"],
+                        "level": int(acc.get("level", 0) or 0),
+                        "fail_count": 0,
+                        "last_error": "Token not yet generated",
+                    }
+                )
+                continue
+
+            if self._is_entry_active(entry, now):
+                continue
+
+            status = str(entry.get("status", "EXPIRED")).upper()
+            if status == "ACTIVE":
+                status = "EXPIRED"
+            by_status[status] += 1
+            failures.append(
+                {
+                    "uid": uid,
+                    "status": status,
+                    "region": entry.get("region", acc["region"]),
+                    "level": int(entry.get("level") or acc.get("level") or 0),
+                    "fail_count": int(entry.get("fail_count") or 0),
+                    "last_error": str(entry.get("last_error") or ""),
+                }
+            )
+
+        failures.sort(key=lambda item: (-item["fail_count"], item["status"], item["uid"]))
+        return {
+            "total_failed": len(failures),
+            "counts_by_status": dict(by_status),
+            "failures": failures,
+        }
+
     def _write_disk(self, target_path: str, payload: Dict[str, Any]) -> None:
         parent = os.path.dirname(target_path)
         if parent:
