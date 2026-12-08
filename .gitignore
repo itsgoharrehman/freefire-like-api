@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 
 # Environment & Sensitive Keys
 .env
@@ -14,6 +15,7 @@ scripts/
 *.txt
 *.csv
 *.json
+!config/ob_profile.json
 !requirements.txt
 
 # Logs & Temporary Files
