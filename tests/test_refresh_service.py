@@ -207,3 +207,117 @@ async def test_loophole_classification(tmp_path, monkeypatch):
         res = await stack["coordinator"].run_sync(budget_seconds=5.0, notify=False)
         assert res["error_breakdown"]["LOOPHOLE"] == 1
         assert res["transient_failed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_haproxy_503_not_counted_as_429_and_trips_circuit_breaker(tmp_path, monkeypatch):
+    ml_calls = 0
+
+    async def handle_gop(request: web.Request) -> web.Response:
+        body = await request.json()
+        return web.json_response({"code": 0, "data": {"open_id": f"oid-{body['uid']}", "access_token": "at"}})
+
+    async def handle_majorlogin(request: web.Request) -> web.Response:
+        nonlocal ml_calls
+        ml_calls += 1
+        await request.read()
+        return web.Response(
+            status=503,
+            text="<html><body><h1>503 Service Unavailable</h1>\nNo server is available to handle this request.\n</body></html>\n",
+        )
+
+    mock_app = web.Application()
+    mock_app.router.add_post("/api/v2/oauth/guest/token:grant", handle_gop)
+    mock_app.router.add_post("/MajorLogin", handle_majorlogin)
+
+    async with TestServer(mock_app) as server:
+        base = str(server.make_url("")).rstrip("/")
+        accounts = [{"uid": str(7000 + i), "password": "pw", "region": "BD"} for i in range(40)]
+        stack = build_isolated_stack(
+            tmp_path,
+            monkeypatch,
+            accounts=accounts,
+            gop_base_url=base,
+            global_login_url=base,
+            global_gateway_url=base,
+            extra_env={
+                "REFRESH_INITIAL_CONCURRENCY": "4",
+                "REFRESH_MIN_CONCURRENCY": "2",
+                "REFRESH_MAX_CONCURRENCY": "4",
+                "REFRESH_RATE_PER_SEC": "100",
+                "REFRESH_MAX_RETRIES": "0",
+                "REFRESH_RECOVERY_PASS": "true",
+            },
+        )
+        res = await stack["coordinator"].run_sync(budget_seconds=10.0, notify=False)
+        assert res["rate_limited_429"] == 0
+        assert res["error_breakdown"].get("TRANSIENT_ERROR", 0) >= 10
+        assert res["remaining_due"] > 0
+        assert "abort_reason" in res
+        assert "503" in res["abort_reason"]
+        assert ml_calls < 40
+
+
+@pytest.mark.asyncio
+async def test_protocol_error_400_801_500_xgarv_preserves_tokens_and_forwards_headers(tmp_path, monkeypatch):
+    seen_headers = []
+    mode = {"status": 500, "xgarv": "1", "body": b"\xaa\xbb\xcc\xdd"}
+
+    async def handle_gop(request: web.Request) -> web.Response:
+        body = await request.json()
+        return web.json_response(
+            {"code": 0, "data": {"open_id": f"oid-{body['uid']}", "access_token": "at", "main_active_platform": 4}}
+        )
+
+    async def handle_majorlogin(request: web.Request) -> web.Response:
+        seen_headers.append(dict(request.headers))
+        await request.read()
+        hdrs = {"x-ga-rv": mode["xgarv"]} if mode["xgarv"] is not None else {}
+        return web.Response(status=mode["status"], headers=hdrs, body=mode["body"])
+
+    mock_app = web.Application()
+    mock_app.router.add_post("/api/v2/oauth/guest/token:grant", handle_gop)
+    mock_app.router.add_post("/MajorLogin", handle_majorlogin)
+
+    async with TestServer(mock_app) as server:
+        base = str(server.make_url("")).rstrip("/")
+        accounts = [{"uid": "8001", "password": "pw", "region": "BD"}]
+        live_tok = make_jwt(8001, "BD", 20000)
+        tokens = [{"uid": "8001", "token": live_tok, "status": "ACTIVE", "exp": int(time.time()) + 20000}]
+        stack = build_isolated_stack(
+            tmp_path,
+            monkeypatch,
+            accounts=accounts,
+            tokens=tokens,
+            gop_base_url=base,
+            global_login_url=base,
+            global_gateway_url=base,
+            extra_env={"REFRESH_MAX_RETRIES": "1", "REFRESH_RECOVERY_PASS": "true"},
+        )
+
+        # Force refresh against 500 x-ga-rv=1 -> PROTOCOL_ERROR, no retry storm, preserves live token
+        res = await stack["coordinator"].run_sync(force=True, budget_seconds=5.0, notify=False)
+        assert res["error_breakdown"]["PROTOCOL_ERROR"] == 1
+        assert res["quarantined"] == 0
+        assert res["active"] == 1
+        assert len(seen_headers) == 1
+        assert seen_headers[0]["X-GA-SV"].isdigit()
+        assert seen_headers[0]["Authorization"] == "Bearer"
+        assert seen_headers[0]["Accept"] == "*/*"
+
+        # Also check 400 SignError1 and 801
+        import aiohttp
+        from core.auth_client import AuthOutcome, GarenaAuthClient
+
+        client = GarenaAuthClient(stack["settings"].ob)
+        async with aiohttp.ClientSession() as sess:
+            mode.update({"status": 400, "xgarv": None, "body": b"SignError1\n"})
+            r400 = await client.authenticate(sess, "8001", "pw", "BD")
+            assert r400.outcome == AuthOutcome.PROTOCOL_ERROR
+            assert "SignError1" in r400.error_detail
+
+            mode.update({"status": 801, "xgarv": "1", "body": b"\x01\x02\x03"})
+            r801 = await client.authenticate(sess, "8001", "pw", "BD")
+            assert r801.outcome == AuthOutcome.PROTOCOL_ERROR
+            assert "x-ga-rv=1" in r801.error_detail
+            assert "hex=010203" in r801.error_detail

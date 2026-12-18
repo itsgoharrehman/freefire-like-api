@@ -20,6 +20,7 @@ class AuthOutcome(str, Enum):
     RATE_LIMITED = "RATE_LIMITED"
     TRANSIENT_ERROR = "TRANSIENT_ERROR"
     LOOPHOLE = "LOOPHOLE"
+    PROTOCOL_ERROR = "PROTOCOL_ERROR"
     INVALID_CREDENTIALS = "INVALID_CREDENTIALS"
     BANNED = "BANNED"
     MALFORMED_RESPONSE = "MALFORMED_RESPONSE"
@@ -29,6 +30,14 @@ PERMANENT_OUTCOMES = frozenset({AuthOutcome.INVALID_CREDENTIALS, AuthOutcome.BAN
 RETRYABLE_OUTCOMES = frozenset(
     {AuthOutcome.RATE_LIMITED, AuthOutcome.TRANSIENT_ERROR, AuthOutcome.LOOPHOLE}
 )
+
+
+def _format_body_preview(body: bytes, max_chars: int = 80) -> str:
+    if not body:
+        return "empty"
+    if all(32 <= b < 127 or b in (9, 10, 13) for b in body[:64]):
+        return body.decode("ascii", errors="replace").strip()[:max_chars]
+    return f"hex={body[:24].hex()}"
 
 
 @dataclass
@@ -131,7 +140,7 @@ class GarenaAuthClient:
                 error_detail=f"GOP network error ({type(exc).__name__}: {exc})",
             )
 
-        if status1 in (429, 503):
+        if status1 == 429 or (status1 == 503 and retry_after1 is not None):
             return AuthResult(
                 uid=uid_clean,
                 outcome=AuthOutcome.RATE_LIMITED,
@@ -140,11 +149,12 @@ class GarenaAuthClient:
                 error_detail=f"GOP HTTP {status1}",
             )
         if status1 >= 500:
+            preview1 = _format_body_preview(body1)
             return AuthResult(
                 uid=uid_clean,
                 outcome=AuthOutcome.TRANSIENT_ERROR,
                 http_status=status1,
-                error_detail=f"GOP HTTP {status1}",
+                error_detail=f"GOP HTTP {status1}: {preview1}",
             )
 
         try:
@@ -176,6 +186,13 @@ class GarenaAuthClient:
         g_data = d1.get("data") or {}
         open_id = g_data.get("open_id")
         access_token = g_data.get("access_token")
+        raw_platform = g_data.get("main_active_platform") or g_data.get("platform") or 4
+        try:
+            platform = int(raw_platform)
+        except (TypeError, ValueError):
+            platform = 4
+        if platform < 1 or platform > 9:
+            platform = 4
         if not open_id or not access_token:
             return AuthResult(
                 uid=uid_clean,
@@ -193,6 +210,7 @@ class GarenaAuthClient:
             access_token=str(access_token),
             region=account_region or self.profile.default_region,
             profile=self.profile,
+            platform=platform,
         )
         ml_headers = self.profile.login_headers()
 
@@ -201,6 +219,7 @@ class GarenaAuthClient:
                 body2 = await r2.read()
                 status2 = r2.status
                 retry_after2 = _parse_retry_after(r2.headers)
+                x_ga_rv = r2.headers.get("x-ga-rv")
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             return AuthResult(
                 uid=uid_clean,
@@ -208,7 +227,7 @@ class GarenaAuthClient:
                 error_detail=f"MajorLogin network error ({type(exc).__name__}: {exc})",
             )
 
-        if status2 in (429, 503):
+        if status2 == 429 or (status2 == 503 and retry_after2 is not None):
             return AuthResult(
                 uid=uid_clean,
                 outcome=AuthOutcome.RATE_LIMITED,
@@ -216,12 +235,47 @@ class GarenaAuthClient:
                 retry_after=retry_after2,
                 error_detail=f"MajorLogin HTTP {status2}",
             )
+        if status2 == 503:
+            if b"no server is available" in body2.lower():
+                return AuthResult(
+                    uid=uid_clean,
+                    outcome=AuthOutcome.TRANSIENT_ERROR,
+                    http_status=status2,
+                    error_detail="MajorLogin HTTP 503: No server is available",
+                )
+            return AuthResult(
+                uid=uid_clean,
+                outcome=AuthOutcome.TRANSIENT_ERROR,
+                http_status=status2,
+                error_detail=f"MajorLogin HTTP 503: {_format_body_preview(body2)}",
+            )
+        if status2 in (400, 801):
+            rv_tag = f"x-ga-rv={x_ga_rv}, " if x_ga_rv is not None else ""
+            return AuthResult(
+                uid=uid_clean,
+                outcome=AuthOutcome.PROTOCOL_ERROR,
+                http_status=status2,
+                error_detail=(
+                    f"MajorLogin HTTP {status2} ({rv_tag}{len(body2)}B, "
+                    f"{_format_body_preview(body2)})"
+                ),
+            )
+        if status2 == 500 and x_ga_rv is not None:
+            return AuthResult(
+                uid=uid_clean,
+                outcome=AuthOutcome.PROTOCOL_ERROR,
+                http_status=status2,
+                error_detail=(
+                    f"MajorLogin HTTP 500 (x-ga-rv={x_ga_rv}, {len(body2)}B, "
+                    f"{_format_body_preview(body2)})"
+                ),
+            )
         if status2 >= 500:
             return AuthResult(
                 uid=uid_clean,
                 outcome=AuthOutcome.TRANSIENT_ERROR,
                 http_status=status2,
-                error_detail=f"MajorLogin HTTP {status2}",
+                error_detail=f"MajorLogin HTTP {status2}: {_format_body_preview(body2)}",
             )
         if b"loophole" in body2.lower():
             return AuthResult(
@@ -239,7 +293,10 @@ class GarenaAuthClient:
                 uid=uid_clean,
                 outcome=AuthOutcome.MALFORMED_RESPONSE,
                 http_status=status2,
-                error_detail=f"MajorLogin unparseable payload (HTTP {status2}, {len(body2)} bytes)",
+                error_detail=(
+                    f"MajorLogin unparseable payload (HTTP {status2}, {len(body2)} bytes, "
+                    f"{_format_body_preview(body2)})"
+                ),
             )
 
         resolved_region = (parsed.get("region") or account_region or self.profile.default_region).strip().upper()
