@@ -111,6 +111,7 @@ def build_majorlogin_fields(
     access_token: str,
     region: Optional[str] = None,
     profile: Optional[OBProfile] = None,
+    platform: int = 4,
 ) -> Dict[int, Any]:
     """Builds a deterministic per-account Android hardware fingerprint for MajorLogin."""
     prof = profile or settings.ob
@@ -128,7 +129,7 @@ def build_majorlogin_fields(
     effective_region = (region or prof.default_region).strip().upper()
     timestamp_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-    return {
+    fields: Dict[int, Any] = {
         3: timestamp_str,
         4: "free fire",
         5: "1",
@@ -164,6 +165,7 @@ def build_majorlogin_fields(
         65: "109278",
         66: "55927",
         67: "109278",
+        70: int(platform),
         73: "2",
         74: f"/data/app/~~{apk_dir_hash}==/com.dts.freefireth/lib/arm64",
         76: "1",
@@ -179,9 +181,9 @@ def build_majorlogin_fields(
         90: prof.default_city,
         91: prof.default_city,
         92: prof.default_asn,
-        93: "android",
+        93: prof.release_channel,
         94: prof.login_token_blob,
-        95: "111207",
+        95: prof.engine_init_flag,
         96: '{"cur_rate":[60,90,120],"support_etc2":false}',
         97: "1",
         98: "1",
@@ -194,6 +196,9 @@ def build_majorlogin_fields(
         106: prof.hot_update_urls,
         107: prof.client_hash,
     }
+    if prof.field_108_bytes:
+        fields[108] = prof.field_108_bytes
+    return fields
 
 
 def create_majorlogin_payload(
@@ -202,8 +207,16 @@ def create_majorlogin_payload(
     access_token: str,
     region: Optional[str] = None,
     profile: Optional[OBProfile] = None,
+    platform: int = 4,
 ) -> bytes:
     """Serializes and AES-CBC encrypts the MajorLogin protobuf payload."""
-    fields = build_majorlogin_fields(uid, open_id, access_token, region=region, profile=profile)
+    fields = build_majorlogin_fields(
+        uid,
+        open_id,
+        access_token,
+        region=region,
+        profile=profile,
+        platform=platform,
+    )
     raw = encode_message(fields, omit_defaults=False)
     return encrypt_message(raw, profile=profile)
