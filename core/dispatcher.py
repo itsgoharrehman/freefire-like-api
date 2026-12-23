@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -154,6 +155,7 @@ class LikeDispatcher:
         controller: AdaptiveConcurrencyController,
         max_retries: int,
         stats: Dict[str, int],
+        other_reasons: Counter[str],
     ) -> bool:
         assert self.session is not None
         uid = token_entry["uid"]
@@ -168,7 +170,7 @@ class LikeDispatcher:
                 try:
                     async with self.session.post(url, data=enc_payload, headers=headers) as resp:
                         # Always read full response body so aiohttp returns the socket to the keep-alive pool.
-                        await resp.read()
+                        body = await resp.read()
                         status = resp.status
                         retry_after = _parse_retry_after(resp.headers)
                 except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -214,6 +216,12 @@ class LikeDispatcher:
                 return False
 
             stats["http_other"] += 1
+            body_text = body[:120].decode("utf-8", errors="replace").strip() if body else ""
+            reason_key = f"{status}:{body_text or 'empty'}"
+            other_reasons[reason_key] += 1
+            if status == 400 and "DAILY_LIKE_PROFILE_LIMIT" in body_text:
+                stats["http_400_daily_limit"] += 1
+                self._store.mark_sender_daily_limited(uid, reason=body_text)
             return False
 
         return False
@@ -342,10 +350,12 @@ class LikeDispatcher:
             "http_429": 0,
             "http_5xx": 0,
             "http_other": 0,
+            "http_400_daily_limit": 0,
             "network_errors": 0,
             "retried": 0,
             "quarantined_401": 0,
         }
+        other_reasons: Counter[str] = Counter()
 
         async def _worker() -> None:
             while True:
@@ -363,6 +373,7 @@ class LikeDispatcher:
                         controller=controller,
                         max_retries=rt.like_retry_max,
                         stats=stats,
+                        other_reasons=other_reasons,
                     )
                 finally:
                     queue.task_done()
@@ -372,7 +383,7 @@ class LikeDispatcher:
         await asyncio.gather(*workers)
         dispatch_seconds = round(time.monotonic() - dispatch_start, 3)
 
-        if stats["quarantined_401"] > 0:
+        if stats["quarantined_401"] > 0 or stats["http_400_daily_limit"] > 0:
             await self._store.atomic_save()
 
         # 5. Adaptive settle polling
@@ -389,6 +400,7 @@ class LikeDispatcher:
         total_duration = round(time.monotonic() - start_mono, 2)
         delivery_stats = {
             **stats,
+            "other_reasons": dict(other_reasons),
             "dispatch_seconds": dispatch_seconds,
             "cluster": resolved_cluster.name,
             "final_concurrency_limit": controller.current_limit,
@@ -403,7 +415,7 @@ class LikeDispatcher:
         }
 
         logger.info(
-            "Like dispatch uid=%d region=%s cluster=%s dispatched=%d added=+%d in %.2fs (wire=%.2fs) stats=%s",
+            "Like dispatch uid=%d region=%s cluster=%s dispatched=%d added=+%d in %.2fs (wire=%.2fs) stats=%s other_reasons=%s",
             target_uid,
             resolved_region,
             resolved_cluster.name,
@@ -412,6 +424,7 @@ class LikeDispatcher:
             total_duration,
             dispatch_seconds,
             stats,
+            dict(other_reasons),
         )
 
         # 6. Non-blocking Telegram report
@@ -429,6 +442,8 @@ class LikeDispatcher:
                 http_200=stats["http_200"],
                 http_429=stats["http_429"],
                 quarantined_401=stats["quarantined_401"],
+                http_other=stats["http_other"],
+                http_400_daily_limit=stats["http_400_daily_limit"],
             )
         )
 
