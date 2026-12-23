@@ -150,6 +150,8 @@ def format_like_delivery_report(
     http_200: int = 0,
     http_429: int = 0,
     quarantined_401: int = 0,
+    http_other: int = 0,
+    http_400_daily_limit: int = 0,
 ) -> str:
     safe_name = html.escape(str(name or ""))
     safe_region = html.escape(str(region or ""))
@@ -167,6 +169,11 @@ def format_like_delivery_report(
     if dispatched > 0:
         lines.append(f"📤 <b>Dispatched:</b> {dispatched:,}")
         lines.append(f"✅ <b>Accepted:</b> {http_200:,}")
+    if http_400_daily_limit > 0:
+        lines.append(f"⛔ <b>Sender Limit (400):</b> {http_400_daily_limit:,}")
+    remaining_other = max(0, http_other - http_400_daily_limit)
+    if remaining_other > 0:
+        lines.append(f"⚠️ <b>Other Rejected:</b> {remaining_other:,}")
     if http_429 > 0:
         lines.append(f"⚠️ <b>Rate Limited (429):</b> {http_429:,}")
     if quarantined_401 > 0:
