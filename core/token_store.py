@@ -18,8 +18,25 @@ from core.wire_proto import extract_jwt_exp, extract_jwt_payload
 logger = logging.getLogger("like_api.token_store")
 
 
-def _utc_day() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _reset_cycle_key(
+    now: Optional[float] = None,
+    utc_offset_hours: float = 0.0,
+    reset_hour_local: int = 0,
+) -> str:
+    ts = (time.time() if now is None else now) + (utc_offset_hours * 3600.0) - (reset_hour_local * 3600.0)
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def _next_reset_timestamp(
+    now: Optional[float] = None,
+    utc_offset_hours: float = 0.0,
+    reset_hour_local: int = 0,
+) -> int:
+    curr = time.time() if now is None else now
+    shift_sec = (utc_offset_hours - reset_hour_local) * 3600.0
+    shifted = curr + shift_sec
+    next_midnight_shifted = (int(shifted // 86400) + 1) * 86400
+    return int(next_midnight_shifted - shift_sec)
 
 
 class TokenStore:
@@ -31,10 +48,11 @@ class TokenStore:
         self._accounts: List[Dict[str, Any]] = []
         self._accounts_by_uid: Dict[str, Dict[str, Any]] = {}
         self._tokens_by_uid: Dict[str, Dict[str, Any]] = {}
-        self._daily_day: str = _utc_day()
+        self._daily_day: str = ""
         self._daily_liked: Dict[str, Set[str]] = defaultdict(set)
         self._profile_cursor: int = 0
         self.load_sync()
+        self._daily_day = self._current_reset_cycle()
 
     @property
     def runtime(self) -> RuntimeConfig:
@@ -110,8 +128,12 @@ class TokenStore:
             accounts_by_uid[uid] = normalized
             ordered_accounts.append(normalized)
 
-        existing_usage = {
-            uid: float(entry.get("last_used_at", 0.0))
+        existing_meta = {
+            uid: {
+                "last_used_at": float(entry.get("last_used_at", 0.0)),
+                "daily_limited_until": int(entry.get("daily_limited_until", 0) or 0),
+                "daily_limit_hits": int(entry.get("daily_limit_hits", 0) or 0),
+            }
             for uid, entry in self._tokens_by_uid.items()
         }
 
@@ -146,6 +168,7 @@ class TokenStore:
             else:
                 status = "ACTIVE" if token else "EXPIRED"
 
+            prev = existing_meta.get(uid, {})
             tokens_by_uid[uid] = {
                 "uid": uid,
                 "token": token,
@@ -156,7 +179,15 @@ class TokenStore:
                 "server_url": server_url,
                 "level": int(item.get("level") or acc_meta.get("level") or 0),
                 "refreshed_at": int(item.get("refreshed_at") or 0),
-                "last_used_at": max(float(item.get("last_used_at") or 0.0), existing_usage.get(uid, 0.0)),
+                "last_used_at": max(float(item.get("last_used_at") or 0.0), float(prev.get("last_used_at", 0.0))),
+                "daily_limited_until": max(
+                    int(item.get("daily_limited_until") or 0),
+                    int(prev.get("daily_limited_until", 0)),
+                ),
+                "daily_limit_hits": max(
+                    int(item.get("daily_limit_hits") or 0),
+                    int(prev.get("daily_limit_hits", 0)),
+                ),
                 "fail_count": int(item.get("fail_count") or 0),
                 "last_error": str(item.get("last_error") or ""),
             }
@@ -177,8 +208,16 @@ class TokenStore:
         )
         self._hydrate(raw_acc, raw_tok)
 
+    def _current_reset_cycle(self, now: Optional[float] = None) -> str:
+        rt = self.runtime
+        return _reset_cycle_key(
+            now=now,
+            utc_offset_hours=rt.daily_reset_utc_offset_hours,
+            reset_hour_local=rt.daily_reset_hour_local,
+        )
+
     def _roll_dedup_day(self) -> None:
-        today = _utc_day()
+        today = self._current_reset_cycle()
         if today != self._daily_day:
             self._daily_day = today
             self._daily_liked.clear()
@@ -196,7 +235,7 @@ class TokenStore:
         target_uid: int,
         count: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Acquires rotated, non-expired, deduplicated active tokens for a target cluster."""
+        """Acquires rotated, non-expired, non-limited, deduplicated active tokens for a cluster."""
         self._roll_dedup_day()
         now = time.time()
         cluster_key = cluster.strip().upper()
@@ -208,12 +247,15 @@ class TokenStore:
             for entry in self._tokens_by_uid.values()
             if entry.get("cluster") == cluster_key
             and self._is_entry_active(entry, now)
+            and int(entry.get("daily_limited_until", 0) or 0) <= now
             and entry["uid"] not in already_sent
         ]
 
-        # Rotate fairly across all accounts (LRU first), preferring higher-level accounts on ties.
+        # Prioritize empirically clean (lowest external daily-limit hits) accounts first,
+        # then rotate fairly via LRU, breaking fresh ties by higher level.
         eligible.sort(
             key=lambda e: (
+                int(e.get("daily_limit_hits", 0) or 0),
                 float(e.get("last_used_at", 0.0)),
                 -int(e.get("level", 0)),
                 e["uid"],
@@ -234,6 +276,32 @@ class TokenStore:
             }
             for e in selected
         ]
+
+    def mark_sender_daily_limited(
+        self,
+        uid: str,
+        reason: str = "BR_ACCOUNT_DAILY_LIKE_PROFILE_LIMIT",
+        cooldown_seconds: Optional[int] = None,
+    ) -> int:
+        """Cools down a sender that hit Garena's daily send cap and increments its drain score."""
+        entry = self._tokens_by_uid.get(str(uid).strip())
+        if not entry:
+            return 0
+        now = time.time()
+        rt = self.runtime
+        cd = rt.sender_daily_limit_cooldown_seconds if cooldown_seconds is None else max(60, int(cooldown_seconds))
+        next_reset = _next_reset_timestamp(
+            now=now,
+            utc_offset_hours=rt.daily_reset_utc_offset_hours,
+            reset_hour_local=rt.daily_reset_hour_local,
+        )
+        until_ts = int(now) + cd
+        if next_reset > int(now):
+            until_ts = min(until_ts, next_reset)
+        entry["daily_limited_until"] = until_ts
+        entry["daily_limit_hits"] = int(entry.get("daily_limit_hits", 0) or 0) + 1
+        entry["last_error"] = reason[:120]
+        return until_ts
 
     def record_like_sent(self, sender_uid: str, target_uid: int) -> None:
         """Marks sender_uid as having liked target_uid today (UTC) to avoid duplicate waste."""
@@ -299,6 +367,8 @@ class TokenStore:
                 "level": int(account.get("level", 0) or 0),
                 "refreshed_at": int(now),
                 "last_used_at": float(existing.get("last_used_at", 0.0)) if existing else 0.0,
+                "daily_limited_until": int(existing.get("daily_limited_until", 0) or 0) if existing else 0,
+                "daily_limit_hits": int(existing.get("daily_limit_hits", 0) or 0) if existing else 0,
                 "fail_count": 0,
                 "last_error": "",
             }
@@ -316,6 +386,8 @@ class TokenStore:
                 "level": int(account.get("level", 0) or 0),
                 "refreshed_at": int(existing.get("refreshed_at", 0)) if existing else 0,
                 "last_used_at": float(existing.get("last_used_at", 0.0)) if existing else 0.0,
+                "daily_limited_until": int(existing.get("daily_limited_until", 0) or 0) if existing else 0,
+                "daily_limit_hits": int(existing.get("daily_limit_hits", 0) or 0) if existing else 0,
                 "fail_count": (int(existing.get("fail_count", 0)) if existing else 0) + 1,
                 "last_error": f"{result.outcome.value}: {result.error_detail}",
             }
@@ -338,6 +410,8 @@ class TokenStore:
             "level": int(account.get("level", 0) or 0),
             "refreshed_at": int(existing.get("refreshed_at", 0)) if existing else 0,
             "last_used_at": float(existing.get("last_used_at", 0.0)) if existing else 0.0,
+            "daily_limited_until": int(existing.get("daily_limited_until", 0) or 0) if existing else 0,
+            "daily_limit_hits": int(existing.get("daily_limit_hits", 0) or 0) if existing else 0,
             "fail_count": (int(existing.get("fail_count", 0)) if existing else 0) + 1,
             "last_error": f"{result.outcome.value}: {result.error_detail}",
         }
@@ -393,6 +467,7 @@ class TokenStore:
         expired_cnt = 0
         transient_fail_cnt = 0
         quarantined_cnt = 0
+        daily_limited_cnt = 0
         by_cluster: Dict[str, Dict[str, int]] = {}
 
         for entry in self._tokens_by_uid.values():
@@ -413,6 +488,8 @@ class TokenStore:
             elif self._is_entry_active(entry, now):
                 active_cnt += 1
                 bucket["active"] += 1
+                if int(entry.get("daily_limited_until", 0) or 0) > now:
+                    daily_limited_cnt += 1
                 if exp <= now + expiry_buffer:
                     expiring_soon_cnt += 1
                     bucket["expiring_soon"] += 1
@@ -429,6 +506,7 @@ class TokenStore:
             "expired_tokens": expired_cnt,
             "transient_failed_tokens": transient_fail_cnt,
             "quarantined_tokens": quarantined_cnt,
+            "daily_limited_tokens": daily_limited_cnt,
             "missing_tokens": missing_cnt,
             "banned_tokens": quarantined_cnt,
             "clusters": by_cluster,
