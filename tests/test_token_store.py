@@ -7,7 +7,7 @@ import time
 import pytest
 
 from core.auth_client import AuthOutcome, AuthResult
-from core.token_store import TokenStore
+from core.token_store import TokenStore, _next_reset_timestamp, _reset_cycle_key
 from tests.conftest import build_isolated_stack, make_jwt
 
 
@@ -131,3 +131,46 @@ async def test_transient_error_preserves_live_token_and_atomic_save_persists(tmp
     assert stats["quarantined_tokens"] == 1
     on_disk = json.loads(stack["tokens_file"].read_text(encoding="utf-8"))
     assert on_disk["tokens"][0]["status"] == "QUARANTINED"
+
+
+@pytest.mark.asyncio
+async def test_daily_limit_cooldown_drain_ranking_and_bd_reset_cycle(tmp_path, monkeypatch):
+    # Check reset cycle rollover for BDT (UTC+6) resetting at 00:00 BDT (18:00 UTC)
+    before_bd_midnight = 1798048790.0  # 2026-12-23 17:59:50 UTC == 23:59:50 BDT
+    after_bd_midnight = 1798048810.0   # 2026-12-23 18:00:10 UTC == 00:00:10 BDT
+    assert _reset_cycle_key(before_bd_midnight, utc_offset_hours=6.0, reset_hour_local=0) == "2026-12-23"
+    assert _reset_cycle_key(after_bd_midnight, utc_offset_hours=6.0, reset_hour_local=0) == "2026-12-24"
+    assert _next_reset_timestamp(before_bd_midnight, utc_offset_hours=6.0, reset_hour_local=0) == 1798048800
+
+    accounts = [
+        {"uid": "5001", "password": "p1", "region": "BD", "level": 40},
+        {"uid": "5002", "password": "p2", "region": "BD", "level": 22},
+        {"uid": "5003", "password": "p3", "region": "BD", "level": 21},
+    ]
+    tokens = [
+        {"uid": "5001", "token": make_jwt(5001, "BD", 20000), "status": "ACTIVE"},
+        {"uid": "5002", "token": make_jwt(5002, "BD", 20000), "status": "ACTIVE"},
+        {"uid": "5003", "token": make_jwt(5003, "BD", 20000), "status": "ACTIVE"},
+    ]
+    stack = build_isolated_stack(tmp_path, monkeypatch, accounts=accounts, tokens=tokens)
+    store: TokenStore = stack["store"]
+
+    until_ts = store.mark_sender_daily_limited("5001", cooldown_seconds=3600)
+    assert until_ts > int(time.time())
+    assert store.get_stats()["daily_limited_tokens"] == 1
+
+    # While 5001 is cooled down, acquire_tokens skips it and selects clean 5002, 5003
+    picked = store.acquire_tokens("GLOBAL_BP", target_uid=888111, count=10)
+    assert [t["uid"] for t in picked] == ["5002", "5003"]
+
+    # Persistence keeps daily_limited_until and daily_limit_hits across reload
+    await store.atomic_save()
+    reloaded = TokenStore(settings_mgr=stack["settings"])
+    assert reloaded.get_stats()["daily_limited_tokens"] == 1
+
+    # Even once cooldown expires, 5001 has daily_limit_hits=1 so clean 0-hit tokens outrank it
+    reloaded._tokens_by_uid["5001"]["daily_limited_until"] = int(time.time()) - 10
+    reloaded._tokens_by_uid["5002"]["last_used_at"] = 0.0
+    reloaded._tokens_by_uid["5003"]["last_used_at"] = 0.0
+    picked_after = reloaded.acquire_tokens("GLOBAL_BP", target_uid=888222, count=10)
+    assert [t["uid"] for t in picked_after] == ["5002", "5003", "5001"]
