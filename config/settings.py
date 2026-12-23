@@ -185,6 +185,9 @@ class RuntimeConfig:
     settle_initial_wait: float
     settle_poll_interval: float
     settle_max_wait: float
+    daily_reset_utc_offset_hours: float
+    daily_reset_hour_local: int
+    sender_daily_limit_cooldown_seconds: int
 
     # Token refresh tuning
     refresh_initial_concurrency: int
@@ -344,11 +347,16 @@ def load_runtime_config() -> RuntimeConfig:
         ),
         like_request_timeout=_env_float("LIKE_REQUEST_TIMEOUT", 6.0, fallback_key="REQUEST_TIMEOUT"),
         like_retry_max=max(0, _env_int("LIKE_RETRY_MAX", 1)),
-        default_like_count=max(1, _env_int("DEFAULT_LIKE_COUNT", 1250)),
+        default_like_count=max(1, _env_int("DEFAULT_LIKE_COUNT", 250)),
         max_like_count=max(1, _env_int("MAX_LIKE_COUNT", 5000)),
         settle_initial_wait=max(0.1, _env_float("SETTLE_INITIAL_WAIT", 1.2)),
         settle_poll_interval=max(0.2, _env_float("SETTLE_POLL_INTERVAL", 1.0)),
         settle_max_wait=max(0.5, _env_float("SETTLE_MAX_WAIT", 4.5)),
+        daily_reset_utc_offset_hours=_env_float("DAILY_RESET_UTC_OFFSET_HOURS", 6.0),
+        daily_reset_hour_local=_env_int("DAILY_RESET_HOUR_LOCAL", 0) % 24,
+        sender_daily_limit_cooldown_seconds=max(
+            60, _env_int("SENDER_DAILY_LIMIT_COOLDOWN_SECONDS", 21600)
+        ),
         refresh_initial_concurrency=ref_init_c,
         refresh_min_concurrency=ref_min_c,
         refresh_max_concurrency=ref_max_c,
